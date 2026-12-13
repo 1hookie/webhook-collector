@@ -14,11 +14,18 @@ import (
 // Контроллер сможет проверять эту ошибку, не импортируя repository.
 var ErrHookNotFound = repository.ErrHookNotFound
 
-type Service struct {
-	repo *repository.Repo
+type Repository interface {
+	CreateHook(context.Context, entity.Hook) error
+	HookExists(context.Context, string) (bool, error)
+	AddRequest(context.Context, entity.WebhookRequest) error
+	ListRequests(context.Context, string) ([]entity.WebhookRequest, error)
 }
 
-func NewService(repo *repository.Repo) (*Service, error) {
+type Service struct {
+	repo Repository
+}
+
+func NewService(repo Repository) (*Service, error) {
 	if repo == nil {
 		return nil, errors.New("repo is nil")
 	}
