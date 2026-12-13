@@ -1,26 +1,33 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"webhooks/domain"
+
 	"github.com/labstack/echo/v4"
 
 	"webhooks/model"
-	"webhooks/service"
 )
+
+type HookService interface {
+	CreateHook(context.Context) (domain.Hook, error)
+	HookExists(context.Context, string) (bool, error)
+	AddRequest(context.Context, string, domain.WebhookRequest) error
+	ListRequests(context.Context, string) ([]domain.WebhookRequest, error)
+}
 
 type Handler struct {
 	baseURL string
-	svc     *service.Service
+	svc     HookService
 }
 
-// конструктор контроллера.
-func NewHandler(svc *service.Service, baseURL string) (*Handler, error) {
+func NewHandler(svc HookService, baseURL string) (*Handler, error) {
 	switch {
 	case svc == nil:
 		return nil, errors.New("service is nil")
@@ -45,21 +52,15 @@ func hookNotFound(c echo.Context) error {
 
 // CreateHook — POST /api/v1/hooks
 func (h *Handler) CreateHook(c echo.Context) error {
-	active := true
-	hook := model.Hook{
-		ID:        uuid.NewString(),
-		CreatedAt: time.Now(),
-		IsActive:  &active,
-	}
-
-	if err := h.svc.CreateHook(c.Request().Context(), hook); err != nil {
+	hook, err := h.svc.CreateHook(c.Request().Context())
+	if err != nil {
 		return err
 	}
 
 	return c.JSON(http.StatusCreated, CreateHookResponse{
 		Status: true,
 		ID:     hook.ID,
-		URL:    hook.URL(h.baseURL),
+		URL:    model.HookURL(h.baseURL, hook.ID),
 	})
 }
 
@@ -91,7 +92,7 @@ func (h *Handler) CatchHook(c echo.Context) error {
 	}
 	headers["Host"] = r.Host
 
-	req := model.WebhookRequest{
+	req := domain.WebhookRequest{
 		Method:     r.Method,
 		Path:       r.URL.RequestURI(),
 		Headers:    headers,
@@ -101,19 +102,37 @@ func (h *Handler) CatchHook(c echo.Context) error {
 	}
 
 	if err := h.svc.AddRequest(c.Request().Context(), hookID, req); err != nil {
-		return err
-	}
-
-	return c.JSON(http.StatusOK, echo.Map{"status": true})
-}
-
-func (h *Handler) GetRequests(c echo.Context) error {
-	reqs, err := h.svc.ListRequests(c.Request().Context(), c.Param("id"))
-	if err != nil {
-		if errors.Is(err, service.ErrHookNotFound) {
+		if errors.Is(err, domain.ErrHookNotFound) {
 			return hookNotFound(c)
 		}
 		return err
 	}
-	return c.JSON(http.StatusOK, reqs)
+	return c.JSON(http.StatusOK, echo.Map{"status": true})
+}
+
+func (h *Handler) GetRequests(c echo.Context) error {
+	requests, err := h.svc.ListRequests(
+		c.Request().Context(),
+		c.Param("id"),
+	)
+	if err != nil {
+		if errors.Is(err, domain.ErrHookNotFound) {
+			return hookNotFound(c)
+		}
+		return err
+	}
+
+	response := make([]model.WebhookRequest, 0, len(requests))
+	for _, req := range requests {
+		response = append(response, model.WebhookRequest{
+			Method:     req.Method,
+			Path:       req.Path,
+			Headers:    req.Headers,
+			Body:       req.Body,
+			IP:         req.IP,
+			ReceivedAt: req.ReceivedAt,
+		})
+	}
+
+	return c.JSON(http.StatusOK, response)
 }
